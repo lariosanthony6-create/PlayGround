@@ -18,6 +18,7 @@ const G = {
   dmgWindow: [], levelChoices: [], loopVals: { chainsaw: 0, beam: 0 }, annTimer: null,
   frames: 0, fps: 60, fpsT: 0
 };
+let lastFrame = 0;
 if (typeof window !== 'undefined') window.G = G;
 
 /* ------------------------------------------------------------
@@ -336,14 +337,15 @@ function addWeapon(id, tier) {
       }
     }
   }
+  let best = null;
   if (merges > 0) {
     const def = WEAPONS[id];
-    const best = run.weapons.filter(x => x.id === id).sort((x, y) => y.tier - x.tier)[0];
+    best = run.weapons.filter(x => x.id === id).sort((x, y) => y.tier - x.tier)[0];
     const tn = best ? TIER_NAMES[best.tier - 1] : 'II';
     toast(`<b>AUTO-MERGE</b> // ${def.name.toUpperCase()} → TIER ${tn}`, TIER_COLORS[(best ? best.tier : 2) - 1]);
     audio.merge();
     showFloatText(p.x, p.y - 46, 'FORGE MERGE!', '#ffd700', 20, true);
-    spawnBurst(p.x, p.y, { color: TIER_COLORS[(best ? best.tier : 2) - 1], count: 16, ring: true });
+    spawnBurst(p.x, p.y, { color: TIER_COLORS[(best ? best.tier : 2) - 1], sparks: 16, ring: true });
   }
   return best ? best.tier : tier;
 }
@@ -2137,4 +2139,1318 @@ function killBoss(b) {
   audio.bossDie();
   announce({ kicker: `${tpl.name} // ELIMINATED`, title: 'APEX DOWN', sub: `+${bonus} POINTS // FRACTURE DESTABILIZED`, color: '#ffd700', dur: 2.2, cls: 'boss' });
   G.clearing = true; G.clearTimer = 1.25;
+}
+
+/* ============================================================
+   Input, lifecycle, progression, UI, and frame loop
+   (restored runtime layer)
+   ============================================================ */
+
+function clearQueuedKeys() {
+  if (G.keys) for (const k of Object.keys(G.keys)) G.keys[k] = false;
+  G.touch.x = 0; G.touch.y = 0;
+  const knob = $('touch-knob');
+  if (knob) knob.style.transform = 'translate(0,0)';
+}
+
+function syncToggles() {
+  const muted = !!audio.muted;
+  const aimLabel = G.autoAim ? 'AUTO AIM' : 'MANUAL AIM';
+  const aimTitle = $('aim-btn');
+  if (aimTitle) { setText(aimTitle, aimLabel); addClassIf(aimTitle, 'manual', !G.autoAim); }
+  const aimTitle2 = $('title-aim-btn');
+  if (aimTitle2) { setText(aimTitle2, aimLabel); addClassIf(aimTitle2, 'manual', !G.autoAim); }
+  const aimPause = $('pause-aim-btn');
+  if (aimPause) { setText(aimPause, G.autoAim ? 'AIM: AUTO' : 'AIM: MANUAL'); addClassIf(aimPause, 'manual', !G.autoAim); }
+
+  const muteLabel = muted ? 'SOUND OFF' : 'SOUND ON';
+  const muteBtn = $('mute-btn');
+  if (muteBtn) { setText(muteBtn, muteLabel); addClassIf(muteBtn, 'muted', muted); }
+  const muteTitle = $('title-mute-btn');
+  if (muteTitle) { setText(muteTitle, muteLabel); addClassIf(muteTitle, 'muted', muted); }
+  const mutePause = $('pause-mute-btn');
+  if (mutePause) { setText(mutePause, muted ? 'SOUND: OFF' : 'SOUND: ON'); addClassIf(mutePause, 'muted', muted); }
+}
+
+function toggleAim() {
+  G.autoAim = !G.autoAim;
+  syncToggles();
+  audio.ui();
+  if (G.state === 'playing' && p) {
+    showFloatText(p.x, p.y - 40, G.autoAim ? 'AUTO AIM' : 'MANUAL AIM', '#00f0ff', 15, false);
+  }
+}
+
+function toggleMute() {
+  audio.ensure();
+  audio.setMuted(!audio.muted);
+  if (!audio.muted) audio.ui();
+  syncToggles();
+}
+
+function bindEvents() {
+  const on = (el, ev, fn, opts) => { if (el) el.addEventListener(ev, fn, opts); };
+
+  // Title & modes
+  on($('start-btn'), 'click', () => { audio.ensure(); audio.select(); startRun(titleClass, titleMode); });
+  document.querySelectorAll('#mode-seg .seg-btn').forEach(btn => {
+    on(btn, 'click', () => { audio.ensure(); selectTitleMode(btn.dataset.mode); audio.select(); });
+  });
+  on($('title-aim-btn'), 'click', () => { audio.ensure(); toggleAim(); });
+  on($('title-mute-btn'), 'click', () => { toggleMute(); });
+
+  // HUD toggles
+  on($('aim-btn'), 'click', () => { audio.ensure(); toggleAim(); });
+  on($('mute-btn'), 'click', () => { toggleMute(); });
+
+  // Pause actions
+  on($('pause-resume-btn'), 'click', () => { audio.ensure(); togglePause(); });
+  on($('pause-restart-btn'), 'click', () => {
+    if (!run) return;
+    audio.ensure(); audio.select();
+    const cls = run.classId, mode = run.initialMode || (run.mode === 'endless' ? 'endless' : 'campaign');
+    startRun(cls, mode);
+  });
+  on($('pause-quit-btn'), 'click', () => { audio.ensure(); audio.select(); sendToTitle(); });
+  on($('pause-aim-btn'), 'click', () => { audio.ensure(); toggleAim(); });
+  on($('pause-mute-btn'), 'click', () => { toggleMute(); });
+
+  // Level-up choices (delegated)
+  on($('levelup-cards'), 'click', e => {
+    const card = e.target && e.target.closest ? e.target.closest('.upgrade-card') : null;
+    if (!card) return;
+    audio.ensure();
+    chooseLevelUpgrade(Number(card.dataset.index));
+  });
+
+  // Shop actions
+  on($('shop-close-btn'), 'click', () => { audio.ensure(); audio.select(); closeShop(); });
+  on($('shop-reroll-btn'), 'click', () => { audio.ensure(); rerollShop(); });
+  const shopClick = e => {
+    const btn = e.target && e.target.closest ? e.target.closest('[data-buy]') : null;
+    if (!btn || btn.disabled) return;
+    audio.ensure();
+    const parts = String(btn.dataset.buy || '').split(':');
+    if (parts.length !== 2) return;
+    buyShopItem(parts[0], Number(parts[1]));
+  };
+  on($('shop-weapons'), 'click', shopClick);
+  on($('shop-training'), 'click', shopClick);
+  on($('shop-contracts'), 'click', shopClick);
+
+  // End-screen actions
+  on($('end-continue-btn'), 'click', () => {
+    if (!run || !p) return;
+    audio.ensure(); audio.select();
+    run.hasContinued = true;
+    run.mode = 'endless';
+    G.state = 'playing';
+    $('end-screen').classList.add('hidden');
+    hideAnnounceNow();
+    clearQueuedKeys();
+    beginWave();
+  });
+  on($('end-restart-btn'), 'click', () => {
+    if (!run) return;
+    audio.ensure(); audio.select();
+    startRun(run.classId, run.initialMode || (run.mode === 'endless' ? 'endless' : 'campaign'));
+  });
+  on($('end-title-btn'), 'click', () => { audio.ensure(); audio.select(); sendToTitle(); });
+
+  // Keyboard
+  const moveKeys = { w: 1, a: 1, s: 1, d: 1, arrowup: 1, arrowdown: 1, arrowleft: 1, arrowright: 1 };
+  window.addEventListener('keydown', e => {
+    const k = (e.key || '').toLowerCase();
+    const tag = (e.target && e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return;
+
+    if (moveKeys[k]) {
+      G.keys[k] = true;
+      if (G.state === 'playing' && (k.startsWith('arrow') || k === ' ')) e.preventDefault();
+      return;
+    }
+    if (k === ' ' || k === 'arrowup' || k === 'arrowdown' || k === 'arrowleft' || k === 'arrowright') e.preventDefault();
+
+    if (G.state === 'levelup') {
+      if (k === '1' || k === '2' || k === '3') {
+        e.preventDefault();
+        if (!e.repeat) { audio.ensure(); chooseLevelUpgrade(parseInt(k, 10) - 1); }
+      }
+      return;
+    }
+    if (G.state === 'shop') {
+      if ((k === 'escape' || k === 'enter') && !e.repeat) { e.preventDefault(); audio.ensure(); closeShop(); }
+      return;
+    }
+    if (G.state === 'end') {
+      if (k === 'enter' && !e.repeat) { const b = $('end-restart-btn'); if (b) b.click(); }
+      return;
+    }
+    if (e.repeat) return;
+
+    if (k === 'm') { toggleMute(); return; }
+    if (k === 't') { audio.ensure(); toggleAim(); return; }
+
+    if (G.state === 'title') {
+      if (k === 'enter' || k === ' ') { e.preventDefault(); audio.ensure(); audio.select(); startRun(titleClass, titleMode); }
+      return;
+    }
+    if (G.state === 'paused') {
+      if (k === 'p' || k === 'escape') { e.preventDefault(); audio.ensure(); togglePause(); }
+      return;
+    }
+    if (G.state !== 'playing') return;
+
+    if (k === ' ' || k === 'spacebar') { e.preventDefault(); audio.ensure(); tryToggleSand(); }
+    else if (k === 'shift') { e.preventDefault(); audio.ensure(); tryDash(); }
+    else if (k === 'e') { audio.ensure(); tryOverdrive(); }
+    else if (k === 'p' || k === 'escape') { e.preventDefault(); audio.ensure(); togglePause(); }
+  });
+
+  window.addEventListener('keyup', e => {
+    const k = (e.key || '').toLowerCase();
+    if (k in G.keys || moveKeys[k]) G.keys[k] = false;
+  });
+
+  // Mouse aim + right-click Sandevistan
+  on(window, 'mousemove', e => {
+    G.mouse.sx = e.clientX; G.mouse.sy = e.clientY;
+    updateMouseWorld();
+  });
+  const canvas = $('game-canvas');
+  on(canvas, 'mousedown', e => {
+    if (e.button === 2) {
+      e.preventDefault();
+      audio.ensure();
+      if (G.state === 'playing') tryToggleSand();
+    }
+  });
+  on(canvas, 'contextmenu', e => e.preventDefault());
+  on(window, 'resize', () => resize());
+
+  // Touch controls
+  const stick = $('touch-stick'), knob = $('touch-knob');
+  let stickPointer = null;
+  const updateStick = e => {
+    if (!stick) return;
+    const rect = stick.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+    const dx = e.clientX - cx, dy = e.clientY - cy;
+    const maxR = rect.width * .32;
+    const mag = Math.hypot(dx, dy);
+    const nx = mag > maxR ? dx / mag * maxR : dx;
+    const ny = mag > maxR ? dy / mag * maxR : dy;
+    G.touch.x = nx / maxR; G.touch.y = ny / maxR;
+    if (knob) knob.style.transform = `translate(${nx * .8}px,${ny * .8}px)`;
+  };
+  const endStick = e => {
+    if (stickPointer != null && e && e.pointerId != null && e.pointerId !== stickPointer) return;
+    stickPointer = null;
+    G.touch.x = 0; G.touch.y = 0;
+    if (knob) knob.style.transform = 'translate(0,0)';
+  };
+  if (stick) {
+    stick.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      audio.ensure();
+      stickPointer = e.pointerId;
+      try { stick.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      updateStick(e);
+    });
+    stick.addEventListener('pointermove', e => {
+      if (stickPointer !== e.pointerId) return;
+      e.preventDefault();
+      updateStick(e);
+    });
+    stick.addEventListener('pointerup', endStick);
+    stick.addEventListener('pointercancel', endStick);
+    stick.addEventListener('lostpointercapture', endStick);
+  }
+  document.querySelectorAll('[data-touch]').forEach(btn => {
+    btn.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      audio.ensure();
+      const act = btn.dataset.touch;
+      if (act === 'dash') tryDash();
+      else if (act === 'sando') tryToggleSand();
+      else if (act === 'overdrive') tryOverdrive();
+    });
+  });
+  const enableTouch = () => document.body.classList.add('touch-device');
+  if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) enableTouch();
+  window.addEventListener('touchstart', enableTouch, { passive: true, once: true });
+
+  // Clear held input when focus is lost; auto-pause if hidden
+  window.addEventListener('blur', () => { clearQueuedKeys(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearQueuedKeys();
+      if (G.state === 'playing') togglePause();
+    }
+  });
+}
+
+function updateMouseWorld() {
+  clampCam();
+  const z = G.view.zoom || 1;
+  G.mouse.wx = G.cam.x + (G.mouse.sx - G.view.w / 2) / z;
+  G.mouse.wy = G.cam.y + (G.mouse.sy - G.view.h / 2) / z;
+}
+
+function clampCam() {
+  const z = G.view.zoom || 1;
+  const vw = G.view.w / z, vh = G.view.h / z;
+  if (vw >= G.world.w) G.cam.x = G.world.w / 2;
+  else G.cam.x = clamp(G.cam.x, vw / 2, G.world.w - vw / 2);
+  if (vh >= G.world.h) G.cam.y = G.world.h / 2;
+  else G.cam.y = clamp(G.cam.y, vh / 2, G.world.h - vh / 2);
+}
+
+function updateCamera(dt) {
+  if (!p) return;
+  const k = Math.min(1, dt * 7.5);
+  G.cam.x = lerp(G.cam.x, p.x, k);
+  G.cam.y = lerp(G.cam.y, p.y, k);
+  clampCam();
+}
+
+/* ------------------------------------------------------------
+   Pause
+   ------------------------------------------------------------ */
+function togglePause(force) {
+  if (!run || !p) return;
+  if (G.state === 'playing' && force !== true) {
+    G.state = 'paused';
+    clearQueuedKeys();
+    audio.setLoop('chainsaw', 0); audio.setLoop('beam', 0);
+    $('pause-modal').classList.remove('hidden');
+    syncToggles();
+  } else if (G.state === 'paused' && force !== false) {
+    G.state = 'playing';
+    $('pause-modal').classList.add('hidden');
+    syncToggles();
+    if (typeof lastFrame === 'number') lastFrame = performance.now();
+  }
+}
+
+/* ------------------------------------------------------------
+   Wave lifecycle
+   ------------------------------------------------------------ */
+function beginWave() {
+  if (!run || !p) return;
+  run.wave++;
+  run.zenkaiWaveUsed = false;
+  G.clearing = false; G.clearTimer = 0; G.intermissionT = 0;
+  G.enemies = []; G.boss = null; G.bullets = []; G.hazards = [];
+  G.shots = []; G.saws = []; G.drones = []; G.timers = []; G.beams = [];
+  G.weaponDrops = G.weaponDrops || [];
+  G.fx.letterbox = 0; G.fx.slowmo = 0; G.fx.hitstop = 0;
+  clearBeam('kame'); clearBeam('boss_main'); clearBeam('boss_cross');
+
+  const isBoss = run.wave % 5 === 0;
+  G.isBossWave = isBoss; run.isBossWave = isBoss;
+
+  if (isBoss) {
+    const templateIdx = Math.floor(run.wave / 5) - 1;
+    run.bossTemplate = templateIdx;
+    G.waveTime = 0;
+    G.spawnT = 9999;
+    G.addT = 6.5;
+    const b = spawnBoss(templateIdx);
+    audio.bossIntro();
+    const tpl = BOSS_TEMPLATES[b.template];
+    announce({
+      kicker: `WAVE ${pad2(run.wave)} // APEX SIGNATURE`,
+      title: tpl.name,
+      sub: `${tpl.title} — ${tpl.tag}`,
+      color: tpl.accent || tpl.color, dur: 2.35, cls: 'boss'
+    });
+  } else {
+    G.waveTime = Math.round(25 + Math.min(12, run.wave * .9));
+    G.spawnT = .45;
+    G.addT = 6;
+    announce({
+      kicker: `${run.mode === 'endless' ? 'ENDLESS PROTOCOL' : 'CAMPAIGN PROTOCOL'} // WAVE ${pad2(run.wave)}`,
+      title: `WAVE ${pad2(run.wave)}`,
+      sub: run.wave === 1 ? 'PURGE THE SOURCES // SURVIVE THE FRACTURE' : (run.wave % 5 === 4 ? 'APEX SIGNATURE DETECTED NEXT WAVE' : 'PURGE THE SOURCES'),
+      color: '#00f0ff', dur: 1.55, cls: 'small'
+    });
+  }
+  if (typeof lastFrame === 'number') lastFrame = performance.now();
+}
+
+function updateTimers(wdt) {
+  if (!G.timers || !G.timers.length) return;
+  const due = [];
+  for (let i = 0; i < G.timers.length;) {
+    const tm = G.timers[i];
+    tm.t -= wdt;
+    if (tm.t <= 0) { G.timers.splice(i, 1); due.push(tm); }
+    else i++;
+  }
+  for (const tm of due) {
+    try { if (typeof tm.fn === 'function') tm.fn(); } catch (err) { /* keep the run alive */ }
+  }
+}
+
+function updateWave(dt) {
+  if (!run || !p) return;
+
+  if (G.clearing) {
+    G.clearTimer -= dt;
+    if (G.clearTimer <= 0) { G.clearTimer = 0; G.clearing = false; waveClear(); }
+    return;
+  }
+
+  if (G.isBossWave) {
+    if (G.boss && !G.boss.dead) {
+      G.addT -= dt;
+      if (G.addT <= 0) {
+        G.addT = Math.max(6.0, 8.5 - run.wave * .05);
+        const alive = G.enemies.filter(e => !e.dead).length;
+        const cap = run.wave >= 15 ? 6 : 4;
+        if (alive < cap) {
+          const pool = spawnPoolForWave(run.wave).filter(o => run.wave >= 10 || o.kind !== 'aegis');
+          const pickO = weightedPick(pool, o => o.w);
+          if (pickO) {
+            const n = run.wave >= 10 ? 2 : 1;
+            for (let i = 0; i < n; i++) spawnEnemyAtEdge(pickO.kind);
+          }
+        }
+      }
+    }
+    return;
+  }
+
+  G.waveTime = Math.max(0, G.waveTime - dt);
+  G.spawnT -= dt;
+  const wave = run.wave;
+  const cap = Math.min(46, 16 + wave * 2);
+  const interval = Math.max(.4, 1.22 - wave * .034);
+  if (G.spawnT <= 0) {
+    const active = G.enemies.filter(e => !e.dead && e.spawnT <= 0).length;
+    if (active < cap) {
+      let batch = 1 + (wave >= 8 && Math.random() < .45 ? 1 : 0) + (wave >= 15 && Math.random() < .3 ? 1 : 0);
+      for (let i = 0; i < batch; i++) spawnWaveEnemy();
+    }
+    G.spawnT = interval * rand(.72, 1.18);
+  }
+
+  if (G.waveTime <= 0) {
+    for (const e of [...G.enemies]) if (!e.dead) killEnemy(e, { waveClear: true });
+    G.enemies = []; G.bullets = []; G.hazards = []; G.shots = []; G.saws = [];
+    G.clearing = true; G.clearTimer = .85;
+    audio.waveClear();
+    announce({
+      kicker: `WAVE ${pad2(run.wave)} // PURGE COMPLETE`,
+      title: 'WAVE CLEAR',
+      sub: 'SALVAGE POINTS // XP SHARDS AUTO-COLLECTED',
+      color: '#00f0ff', dur: 1.45, cls: 'small'
+    });
+  }
+}
+
+function killEnemy(e, opts) {
+  if (!e || e.dead) return;
+  e.dead = true;
+  opts = opts || {};
+  if (opts.waveClear) {
+    spawnBurst(e.x, e.y, {
+      color: e.elite ? '#ffd700' : e.color, accent: '#ffffff', ring: e.elite,
+      r0: 6, r1: e.elite ? 84 : 38, ringLife: .25, sparks: e.elite ? 12 : 4,
+      speed: 220, glow: e.elite ? 26 : 14, glowLife: .22, impact: e.elite ? 18 : 0, debris: e.elite ? 3 : 0
+    });
+    return;
+  }
+  if (!run || !p) return;
+
+  run.kills++;
+  const pts = Math.max(1, Math.round((e.pts || 5) * G.stats.pointMul));
+  run.points += pts;
+  if (e.elite > 0) run.eliteKills++;
+
+  dropXp(e.x, e.y, e.xp || 4, e.elite ? '#ffd700' : e.color, e.elite);
+
+  // Vital Tap
+  if (G.stats.hpSteal > 0 && p.hp < p.maxHp) healPlayer(G.stats.hpSteal, true);
+
+  // Blood orbs / Blood Devil pact on close kills
+  const cls = CLASSES[run.classId];
+  const closeKill = !!(opts.close || opts.melee);
+  if (closeKill) {
+    const hasOrb = !!(cls.base.bloodOrbs || G.stats.bloodPact > 0);
+    if (hasOrb) {
+      const heal = 4 + (G.stats.bloodPact > 0 ? Math.max(2, Math.round(p.maxHp * .025)) : 0);
+      const a = rand(0, TAU), sp = rand(55, 150);
+      G.bloodOrbs.push({
+        x: e.x + rand(-7, 7), y: e.y + rand(-7, 7),
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        heal, age: 0, seed: rand(0, 6), dead: false
+      });
+      if (G.stats.bloodPact > 0) healPlayer(p.maxHp * .025 * G.stats.bloodPact, true);
+    }
+  }
+
+  addHype(e.elite ? 3.2 : 1.1);
+  spawnBurst(e.x, e.y, {
+    color: e.elite ? '#ffd700' : e.color, accent: '#ffffff', ring: e.elite,
+    r0: 8, r1: e.elite ? 92 : 42, ringLife: .28, width: e.elite ? 7 : 4,
+    sparks: e.elite ? 18 : 7, speed: e.elite ? 340 : 215,
+    glow: e.elite ? 36 : 18, glowLife: .25, impact: e.elite ? 26 : 12,
+    debris: e.elite ? 6 : 2
+  });
+  addShake(e.elite ? 8 : 1.4);
+  addText(e.x, e.y - e.radius - 12, '+' + pts, '#ffd700', e.elite ? 17 : 12, false);
+  audio.enemyDie();
+  if (e.elite) {
+    addFlash(rand(-.5, .5), .04, .35);
+    audio.crit();
+  }
+}
+
+function waveClear() {
+  if (!run || !p) return;
+
+  // Auto-collect all remaining XP shards at wave end
+  for (const s of G.shards) {
+    if (!s.dead) { s.dead = true; addXp(s.value * G.stats.xpMul, true); }
+  }
+  G.shards = [];
+  G.bloodOrbs = [];
+  G.bullets = []; G.hazards = []; G.shots = []; G.saws = []; G.drones = [];
+  G.shots = [];
+  run.waveTime = 0;
+  run.wavesCleared = Math.max(run.wavesCleared || 0, run.wave);
+
+  const bonus = Math.round((28 + run.wave * 11) * G.stats.pointMul);
+  run.points += bonus;
+  toast(`<b>WAVE ${pad2(run.wave)} SALVAGE</b> // +${bonus} PTS`, '#00f0ff');
+
+  if (run.mode === 'campaign' && run.wave >= 20 && !run.hasContinued) {
+    victory();
+    return;
+  }
+
+  run.pendingShopFlag = true;
+  if (run.pendingLevels > 0) openLevelUp();
+  else openShop();
+}
+
+/* ------------------------------------------------------------
+   Level-up choices
+   ------------------------------------------------------------ */
+function rarityWeightsForWave() {
+  const idx = clamp(Math.floor(Math.max(0, run.wave - 1) / 6), 0, RARITY_WEIGHTS_BY_WAVE.length - 1);
+  return RARITY_WEIGHTS_BY_WAVE[idx];
+}
+
+function rollLevelChoices() {
+  const weights = rarityWeightsForWave();
+  const pool = UPGRADE_IDS.filter(id => !UPGRADES[id].contract && upgradeAvailable(id));
+  const out = [];
+  while (out.length < 3 && pool.length) {
+    const id = weightedPick(pool, uid => weights[UPGRADES[uid].rarity] || 1);
+    if (!id) break;
+    out.push(id);
+    pool.splice(pool.indexOf(id), 1);
+  }
+  return out;
+}
+
+function openLevelUp() {
+  if (!run || !p || G.state === 'levelup') return;
+  G.state = 'levelup';
+  clearQueuedKeys();
+  audio.setLoop('chainsaw', 0); audio.setLoop('beam', 0);
+  G.levelChoices = rollLevelChoices();
+
+  if (!G.levelChoices.length) {
+    // Everything maxed: award a fallback bonus instead of stalling.
+    run.pendingLevels = Math.max(0, run.pendingLevels - 1);
+    run.points += 150;
+    healPlayer(p.maxHp, true);
+    toast('<b>SYSTEM SATURATED</b> // +150 PTS // FULL REPAIR', '#ffd700');
+    if (run.pendingLevels > 0) { openLevelUp(); return; }
+    G.state = 'playing';
+    if (run.pendingShopFlag) { run.pendingShopFlag = false; openShop(); }
+    return;
+  }
+
+  const sub = $('levelup-sub'); if (sub) sub.textContent = `LEVEL ${run.level}`;
+  const q = $('levelup-queue');
+  if (q) q.textContent = run.pendingLevels > 1 ? `${run.pendingLevels} LEVELS QUEUED` : '';
+
+  const grid = $('levelup-cards');
+  if (grid) {
+    grid.innerHTML = G.levelChoices.map((id, i) => {
+      const u = UPGRADES[id];
+      const rar = RARITY[u.rarity] || RARITY.common;
+      const cur = upLv(id);
+      return `<button class="upgrade-card rarity-${u.rarity}" data-index="${i}" style="--rc:${rar.color}">
+        <div class="uc-top"><span class="uc-rarity">${rar.label}</span><span class="uc-key">${i + 1}</span></div>
+        <div class="uc-art">${icon(u.icon)}<span class="uc-kind">${u.contract ? 'DEVIL DEAL' : 'PASSIVE'}</span></div>
+        <div class="uc-source">${u.source || 'NEON RONIN // ASCENSION PROTOCOL'}</div>
+        <div class="uc-name">${u.name}</div>
+        <p class="uc-desc">${u.desc}</p>
+        <div class="uc-foot"><span class="take">CHOOSE // ${i + 1}</span><span class="uc-stacks">LV ${cur} / ${u.max}</span></div>
+      </button>`;
+    }).join('');
+  }
+  $('levelup-modal').classList.remove('hidden');
+  audio.levelUp();
+  spawnRing(p.x, p.y, 18, 150, '#ffd700', 6, .45);
+  spawnBurst(p.x, p.y, { color: '#ffd700', accent: '#ffffff', ring: true, r0: 16, r1: 120, sparks: 16, speed: 280, glow: 36, glowLife: .3 });
+}
+
+function chooseLevelUpgrade(idx) {
+  if (G.state !== 'levelup' || !run) return;
+  const id = G.levelChoices[idx];
+  if (!id) return;
+  const u = UPGRADES[id];
+  applyUpgrade(id);
+  audio.select();
+  toast(`<b>${u.name.toUpperCase()}</b> // ${u.desc}`, u.rarity === 'iconic' ? '#ffd700' : (RARITY[u.rarity] || RARITY.common).color);
+  showFloatText(p.x, p.y - 48, u.name.toUpperCase(), (RARITY[u.rarity] || RARITY.common).color, 18, true);
+  run.pendingLevels = Math.max(0, run.pendingLevels - 1);
+  G.levelChoices = [];
+  $('levelup-modal').classList.add('hidden');
+
+  if (run.pendingLevels > 0) {
+    G.state = 'playing';
+    openLevelUp();
+  } else {
+    G.state = 'playing';
+    if (run.pendingShopFlag) {
+      run.pendingShopFlag = false;
+      openShop();
+    }
+  }
+  if (typeof lastFrame === 'number') lastFrame = performance.now();
+}
+
+/* ------------------------------------------------------------
+   Black market shop
+   ------------------------------------------------------------ */
+function shopPrice(base, wave, scale) {
+  return Math.max(5, Math.round(base * (scale || 1) / 5) * 5);
+}
+
+function generateShopStock() {
+  const wave = run.wave;
+  const scale = 1 + Math.max(0, wave - 1) * .045;
+
+  // Weapon forge stock — 3 offers, unique IDs
+  const remaining = [...WEAPON_IDS];
+  const weapons = [];
+  for (let i = 0; i < 3 && remaining.length; i++) {
+    const id = pick(remaining);
+    remaining.splice(remaining.indexOf(id), 1);
+    const def = WEAPONS[id];
+    let tier = 1;
+    if (wave >= 14 && Math.random() < .28) tier = 2;
+    else if (wave >= 7 && Math.random() < .18) tier = 2;
+    const price = shopPrice(def.price * (tier === 2 ? 2.15 : 1), wave, scale);
+    weapons.push({ id, tier, price, bought: false });
+  }
+
+  // Training stock — weighted toward unmaxed upgrades
+  const weights = rarityWeightsForWave();
+  const trainPool = UPGRADE_IDS.filter(id => !UPGRADES[id].contract && upgradeAvailable(id));
+  const training = [];
+  if (p && p.hp < p.maxHp - 1) {
+    training.push({ id: 'repair', price: SHOP_REPAIR.price, bought: false });
+  }
+  while (training.length < 5 && trainPool.length) {
+    const id = weightedPick(trainPool, uid => weights[UPGRADES[uid].rarity] || 1);
+    if (!id) break;
+    trainPool.splice(trainPool.indexOf(id), 1);
+    const u = UPGRADES[id], cur = upLv(id);
+    const price = shopPrice(u.price * (1 + cur * .08), wave, scale);
+    training.push({ id, price, bought: false });
+  }
+
+  // Devil contracts — up to 2 unowned pacts
+  const contractPool = CONTRACT_IDS.filter(id => !upLv(id));
+  const contracts = [];
+  while (contracts.length < 2 && contractPool.length) {
+    const id = pick(contractPool);
+    contractPool.splice(contractPool.indexOf(id), 1);
+    const u = UPGRADES[id];
+    const price = shopPrice(u.price, wave, 1 + Math.max(0, wave - 1) * .025);
+    contracts.push({ id, price, bought: false });
+  }
+  return { weapons, training, contracts };
+}
+
+function rollShop(fresh) {
+  if (!run) return;
+  if (!run.shop || fresh) run.shop = { rerolls: 0, stock: null };
+  run.shop.stock = generateShopStock();
+}
+
+function shopItemMeta(kind, item) {
+  if (kind === 'weapon') {
+    const def = WEAPONS[item.id];
+    return {
+      name: def.name, rarity: def.rarity, icon: def.icon, desc: def.desc,
+      source: def.source, pill: `TIER ${TIER_NAMES[item.tier - 1]}`
+    };
+  }
+  if (kind === 'training') {
+    if (item.id === 'repair') {
+      return {
+        name: SHOP_REPAIR.name, rarity: SHOP_REPAIR.rarity, icon: SHOP_REPAIR.icon,
+        desc: SHOP_REPAIR.desc, source: 'FIELD MEDIC // SAFE HOUSE',
+        pill: `RESTORE ${Math.ceil(p.maxHp * .35)} HP`
+      };
+    }
+    const u = UPGRADES[item.id];
+    return {
+      name: u.name, rarity: u.rarity, icon: u.icon, desc: u.desc,
+      source: u.source || 'NEON RONIN // TRAINING', pill: `LV ${upLv(item.id)}/${u.max}`
+    };
+  }
+  const u = UPGRADES[item.id];
+  return {
+    name: u.name, rarity: u.rarity, icon: u.icon, desc: u.desc,
+    source: u.source || 'DEVIL CONTRACT', pill: 'DEVIL DEAL'
+  };
+}
+
+function shopItemAvailable(kind, item) {
+  if (!item || item.bought) return false;
+  if (run.points < item.price) return false;
+  if (kind === 'weapon') return canAddWeapon(item.id, item.tier);
+  if (kind === 'training') {
+    if (item.id === 'repair') return !!(p && p.hp < p.maxHp - .5);
+    return upgradeAvailable(item.id);
+  }
+  if (kind === 'contract') return upLv(item.id) === 0;
+  return false;
+}
+
+function renderShopItem(kind, item, index) {
+  const meta = shopItemMeta(kind, item);
+  const rar = RARITY[meta.rarity] || RARITY.common;
+  const avail = shopItemAvailable(kind, item);
+  const classes = ['shop-item', `rarity-${meta.rarity}`];
+  if (kind === 'contract') classes.push('contract');
+  if (item.bought) classes.push('sold');
+
+  const pills = [`<span class="si-pill">${meta.pill}</span>`];
+  if (kind === 'weapon') {
+    const cnt = run.weapons.filter(w => w.id === item.id && w.tier === item.tier).length;
+    if (cnt > 0) pills.push(`<span class="si-pill alt">MERGE ×${cnt}</span>`);
+    if (hasMatchingWeapon(item.id, item.tier) && run.weapons.length >= 6) pills.push('<span class="si-pill">AUTO-MERGE</span>');
+    if (!canAddWeapon(item.id, item.tier)) pills.push('<span class="si-pill warn">SLOTS FULL</span>');
+  } else if (kind === 'training') {
+    if (item.id === 'repair') pills.push(`<span class="si-pill warn">HP ${Math.ceil(p.hp)}/${p.maxHp}</span>`);
+    else {
+      const u = UPGRADES[item.id];
+      const cur = upLv(item.id);
+      if (cur >= u.max) pills.push('<span class="si-pill warn">MAXED</span>');
+    }
+  } else if (upLv(item.id) > 0) {
+    pills.push('<span class="si-pill alt">OWNED</span>');
+  }
+
+  const desc = (meta.desc || '').replace(/\. /g, '.<br>');
+  return `<div class="${classes.join(' ')}" style="--rc:${rar.color}">
+    <div class="si-ico">${icon(meta.icon)}</div>
+    <div class="si-body">
+      <div class="si-top"><span class="si-name">${meta.name}</span><span class="si-rarity">${rar.label}</span>${pills.join('')}</div>
+      <div class="si-desc">${desc}</div>
+      <span class="si-source">${meta.source || ''}</span>
+    </div>
+    <button class="buy-btn" data-buy="${kind}:${index}" ${avail ? '' : 'disabled'}><small>BUY</small><b>${item.price}</b></button>
+  </div>`;
+}
+
+function renderShop() {
+  if (!run || !run.shop || !run.shop.stock) return;
+  const stock = run.shop.stock;
+  setText($('shop-points'), R.fmt(run.points));
+  setText($('shop-next-wave'), `WAVE ${pad2(run.wave + 1)}`);
+  const nextBoss = (run.wave + 1) % 5 === 0;
+  const hint = $('shop-hint');
+  if (hint) {
+    hint.classList.toggle('gold', nextBoss);
+    hint.innerHTML = nextBoss
+      ? `<b>APEX SIGNATURE INCOMING</b> // Wave ${pad2(run.wave + 1)} is a boss wave. Upgrade weapons, stack contracts, and spend your points before deployment.`
+      : `<b>SAFE HOUSE OPEN</b> // Spend points on permanent run upgrades. Two identical weapons at the same tier <b>AUTO-MERGE</b>; reroll stock for ${25 + (run.shop.rerolls || 0) * 20} points.`;
+  }
+
+  const wEl = $('shop-weapons'), tEl = $('shop-training'), cEl = $('shop-contracts');
+  if (wEl) wEl.innerHTML = stock.weapons.length
+    ? stock.weapons.map((it, i) => renderShopItem('weapon', it, i)).join('')
+    : '<div class="shop-empty">FORGE EMPTY // ALL STOCK ACQUIRED</div>';
+  if (tEl) tEl.innerHTML = stock.training.length
+    ? stock.training.map((it, i) => renderShopItem('training', it, i)).join('')
+    : '<div class="shop-empty">NO TRAINING AVAILABLE // ALL MAXED</div>';
+  if (cEl) cEl.innerHTML = stock.contracts.length
+    ? stock.contracts.map((it, i) => renderShopItem('contract', it, i)).join('')
+    : '<div class="shop-empty">NO UNBOUND DEVIL CONTRACTS REMAIN</div>';
+
+  // Owned build chips
+  const owned = $('shop-owned');
+  if (owned) {
+    const chips = ['<span class="own-label">ACTIVE BUILD</span>'];
+    for (const w of run.weapons) {
+      const def = WEAPONS[w.id];
+      chips.push(`<span class="own-chip" style="color:${def.color};border-color:${TIER_COLORS[w.tier - 1]}">${def.name} ${TIER_NAMES[w.tier - 1]}</span>`);
+    }
+    for (const id of UPGRADE_IDS) {
+      const lv = upLv(id);
+      if (!lv) continue;
+      const u = UPGRADES[id];
+      chips.push(`<span class="own-chip ${u.contract ? 'contract' : 'up'}">${u.short || u.name}${lv > 1 ? ' ×' + lv : ''}</span>`);
+    }
+    owned.innerHTML = chips.join('');
+  }
+
+  const cost = 25 + (run.shop.rerolls || 0) * 20;
+  setText($('shop-reroll-cost'), String(cost));
+  const rb = $('shop-reroll-btn');
+  if (rb) rb.disabled = run.points < cost;
+}
+
+function openShop() {
+  if (!run || !p) return;
+  G.state = 'shop';
+  clearQueuedKeys();
+  audio.setLoop('chainsaw', 0); audio.setLoop('beam', 0);
+  rollShop(true);
+  renderShop();
+  $('shop-modal').classList.remove('hidden');
+  audio.ui();
+}
+
+function buyShopItem(kind, index) {
+  if (G.state !== 'shop' || !run || !run.shop || !run.shop.stock) return;
+  const list = run.shop.stock[kind === 'weapon' ? 'weapons' : kind === 'contract' ? 'contracts' : 'training'];
+  const item = list && list[index];
+  if (!item || item.bought) { audio.error(); return; }
+  if (!shopItemAvailable(kind, item)) {
+    audio.error();
+    if (run.points < item.price) toast('<b>INSUFFICIENT POINTS</b> // SALVAGE MORE WAVES', '#ff5a7a');
+    else if (kind === 'weapon') toast('<b>WEAPON SLOTS FULL</b> // BUY A MATCHING TIER TO AUTO-MERGE', '#ff5a7a');
+    else if (kind === 'training' && item.id === 'repair') toast('<b>HP ALREADY FULL</b>', '#ff5a7a');
+    else toast('<b>ALREADY MAXED</b>', '#ff5a7a');
+    return;
+  }
+  run.points -= item.price;
+  item.bought = true;
+
+  if (kind === 'weapon') {
+    const def = WEAPONS[item.id];
+    addWeapon(item.id, item.tier);
+    audio.buy();
+    addShake(4);
+    toast(`<b>FORGED</b> // ${def.name.toUpperCase()} TIER ${TIER_NAMES[item.tier - 1]}`, def.color);
+  } else if (kind === 'training') {
+    if (item.id === 'repair') {
+      const heal = Math.ceil(p.maxHp * .35);
+      healPlayer(heal, true);
+      audio.heart();
+      toast(`<b>FIELD REPAIR</b> // +${heal} HP`, '#57ff9a');
+    } else {
+      const u = UPGRADES[item.id];
+      applyUpgrade(item.id);
+      audio.buy();
+      toast(`<b>TRAINING COMPLETE</b> // ${u.name.toUpperCase()} LV ${upLv(item.id)}`, '#ffd700');
+    }
+  } else {
+    const u = UPGRADES[item.id];
+    applyUpgrade(item.id);
+    audio.buy();
+    audio.merge();
+    showFloatText(p.x, p.y - 48, 'DEVIL PACT SEALED', '#ff3b5c', 20, true);
+    toast(`<b>DEVIL CONTRACT SIGNED</b> // ${u.name.toUpperCase()}`, '#ff3b5c');
+  }
+  renderShop();
+  updateHUD();
+}
+
+function rerollShop() {
+  if (G.state !== 'shop' || !run || !run.shop) return;
+  const cost = 25 + (run.shop.rerolls || 0) * 20;
+  if (run.points < cost) { audio.error(); toast('<b>INSUFFICIENT POINTS</b> // REROLL DENIED', '#ff5a7a'); return; }
+  run.points -= cost;
+  run.shop.rerolls++;
+  rollShop(false);
+  renderShop();
+  audio.buy();
+  updateHUD();
+}
+
+function closeShop() {
+  if (G.state !== 'shop' || !run) return;
+  $('shop-modal').classList.add('hidden');
+  G.state = 'playing';
+  clearQueuedKeys();
+  if (typeof lastFrame === 'number') lastFrame = performance.now();
+  beginWave();
+}
+
+/* ------------------------------------------------------------
+   End screens
+   ------------------------------------------------------------ */
+function sourceLabel(source) {
+  if (!source) return '';
+  if (source.isBoss) {
+    const tpl = BOSS_TEMPLATES[source.template];
+    return tpl ? tpl.name : 'an Apex boss';
+  }
+  if (source.kind) {
+    const def = ENEMY_BASE[source.kind];
+    return def ? def.name : 'a Fracture enemy';
+  }
+  if (source.type) return 'a stray Fracture projectile';
+  return '';
+}
+
+function populateEnd(victory) {
+  if (!run) return;
+  const cls = CLASSES[run.classId];
+  const inner = document.querySelector('.end-inner');
+  if (inner) inner.classList.toggle('victory', !!victory);
+  const kicker = $('end-kicker');
+  const title = $('end-title');
+  const quote = $('end-quote');
+  if (victory) {
+    if (kicker) kicker.innerHTML = `<span>CAMPAIGN CLEARED</span> // FRACTURE SEALED`;
+    if (title) title.innerHTML = `THE FRACTURE <em>IS BROKEN</em>`;
+    if (quote) quote.textContent = `${cls.name} cut through four Apex signatures and sealed the Fracture at Wave 20. The rooftop falls silent — for now. The Endless Protocol is still open if you want to see how deep the rabbit hole goes.`;
+  } else {
+    if (kicker) kicker.innerHTML = `<span>RUN TERMINATED</span> // WAVE ${pad2(run.wave)}`;
+    if (title) title.innerHTML = `DEVOURED BY THE <em>FRACTURE</em>`;
+    const src = sourceLabel(G._lastSource);
+    if (quote) quote.textContent = src
+      ? `${src} cut the signal at Wave ${pad2(run.wave)}. The rooftop remembers every scar — recalibrate, reforge, and run it back.`
+      : `The Fracture swallowed another runner at Wave ${pad2(run.wave)}. The rooftop remembers every scar — recalibrate, reforge, and run it back.`;
+  }
+
+  const tiles = [
+    ['WAVE REACHED', pad2(run.wave), '#00f0ff'],
+    ['LEVEL', run.level, '#ffd700'],
+    ['POINTS', R.fmt(run.points), '#ffd700'],
+    ['KILLS', R.fmt(run.kills), '#ff39c6'],
+    ['TIME SURVIVED', fmtTime(run.time), '#9dff3c'],
+    ['DAMAGE DEALT', R.fmt(run.damage), '#ff7a18'],
+    ['BOSSES FELLED', run.bossKills, '#ff1e56'],
+    ['ARCHETYPE', cls.name, cls.color]
+  ];
+  const stats = $('end-stats');
+  if (stats) stats.innerHTML = tiles.map(t => `<div class="stat-tile" style="--tc:${t[2]}"><span>${t[0]}</span><b>${t[1]}</b></div>`).join('');
+
+  const cont = $('end-continue-btn');
+  if (cont) {
+    const show = !!victory && run.mode === 'campaign' && !run.hasContinued;
+    cont.classList.toggle('hidden', !show);
+  }
+}
+
+function showEnd(victory) {
+  G.state = 'end';
+  clearQueuedKeys();
+  audio.setLoop('chainsaw', 0); audio.setLoop('beam', 0);
+  G.loopVals.chainsaw = 0; G.loopVals.beam = 0;
+  hideAnnounceNow();
+  ['levelup-modal', 'shop-modal', 'pause-modal'].forEach(id => { const el = $(id); if (el) el.classList.add('hidden'); });
+  populateEnd(victory);
+  const end = $('end-screen');
+  if (end) end.classList.remove('hidden');
+  syncToggles();
+}
+
+function gameOver(source) {
+  if (!run || !p) return;
+  if (G.state === 'end') return;
+  G._lastSource = source || null;
+  run.victory = false;
+  run.wavesCleared = Math.max(run.wavesCleared || 0, Math.max(0, run.wave - 1));
+  recordBest(false);
+  audio.gameOver();
+  audio.updateMusic('menu', false);
+  showEnd(false);
+}
+
+function victory() {
+  if (!run || !p) return;
+  if (G.state === 'end') return;
+  run.victory = true;
+  run.wavesCleared = Math.max(run.wavesCleared || 0, run.wave);
+  recordBest(true);
+  audio.victory();
+  audio.updateMusic('menu', false);
+  spawnRing(p.x, p.y, 30, 560, '#ffd700', 14, .85);
+  spawnBurst(p.x, p.y, { color: '#ffd700', accent: '#ffffff', ring: true, r0: 20, r1: 320, sparks: 40, speed: 520, glow: 60, glowLife: .5 });
+  showEnd(true);
+}
+
+/* ------------------------------------------------------------
+   HUD
+   ------------------------------------------------------------ */
+let hudDpsT = 0, hudDpsVal = 0;
+
+function updateHUD() {
+  if (!run || !p) return;
+  const cls = CLASSES[run.classId];
+  const s = G.stats;
+
+  setText($('hud-class'), cls.name);
+  setText($('hud-level'), 'LV ' + run.level);
+  const odTag = $('hud-overdrive-tag');
+  if (odTag) odTag.classList.toggle('hidden', !(p.overdrive > 0));
+
+  // HP
+  const hpFrac = clamp(p.hp / p.maxHp, 0, 1);
+  const ghostFrac = clamp(p.hpGhost / p.maxHp, 0, 1);
+  setWidth($('hp-fill'), hpFrac);
+  setWidth($('hp-ghost'), ghostFrac);
+  setText($('hp-text'), Math.ceil(p.hp) + ' / ' + p.maxHp);
+  const hpRow = document.querySelector('.stat-row.hp');
+  if (hpRow) hpRow.classList.toggle('low', hpFrac < .3);
+
+  // Sandevistan
+  setWidth($('sando-fill'), clamp(p.sando / 100, 0, 1));
+  const sandoTxt = $('sando-text');
+  if (sandoTxt) {
+    const html = p.freeSand > 0
+      ? `FREE ${p.freeSand.toFixed(1)}s <em>SPACE</em>`
+      : `${Math.round(p.sando)}% <em>SPACE</em>`;
+    setHTML(sandoTxt, html);
+  }
+  const sandoRow = document.querySelector('.stat-row.sando');
+  if (sandoRow) sandoRow.classList.toggle('active', !!p.isSand);
+
+  // Heat
+  setWidth($('heat-fill'), clamp(p.heat / 100, 0, 1));
+  setText($('heat-text'), Math.round(p.heat) + '%');
+  const heatRow = $('heat-row');
+  if (heatRow) {
+    heatRow.classList.toggle('overclock', (p.overdrive > 0 || p.heat >= 70) && p.overheated <= 0);
+    heatRow.classList.toggle('overheat', p.overheated > 0);
+  }
+
+  // Hype
+  setWidth($('hype-fill'), clamp(p.hype / 100, 0, 1));
+  const hypeTxt = $('hype-text');
+  if (hypeTxt) {
+    const html = p.overdrive > 0
+      ? `OVERDRIVE ${p.overdrive.toFixed(1)}s <em>E</em>`
+      : `${Math.floor(p.hype)}% <em>E</em>`;
+    setHTML(hypeTxt, html);
+  }
+  const hypeRow = $('hype-row');
+  if (hypeRow) {
+    hypeRow.classList.toggle('ready', p.hype >= 100 && p.overdrive <= 0);
+    hypeRow.classList.toggle('active', p.overdrive > 0);
+  }
+
+  // Buff chips
+  const chips = [];
+  if (p.overdrive > 0) chips.push(`<span class="buff-chip gold">OVERDRIVE ${Math.ceil(p.overdrive)}s</span>`);
+  if (p.overheated > 0) chips.push(`<span class="buff-chip red">MELTDOWN ${p.overheated.toFixed(1)}s</span>`);
+  else if (p.heat >= 70) chips.push(`<span class="buff-chip red">HEAT ${Math.round(p.heat)}%</span>`);
+  if (run.zenkaiStacks > 0) chips.push(`<span class="buff-chip pink">ZENKAI ×${run.zenkaiStacks}</span>`);
+  if (p.barrier > 0) chips.push(`<span class="buff-chip cyan">BARRIER ×${p.barrier}</span>`);
+  else if (s.barrier > 0) chips.push(`<span class="buff-chip">BARRIER ${Math.max(0, p.barrierCd).toFixed(1)}s</span>`);
+  if (p.isSand) chips.push(`<span class="buff-chip cyan">SANDEVISTAN</span>`);
+  if (s.crimsonEngine > 0 && hpFrac < .5) chips.push(`<span class="buff-chip red">CRIMSON ENGINE</span>`);
+  if (s.limiter > 0) chips.push(`<span class="buff-chip gold">LIMITER +${Math.round(Math.min(1, p.timeSinceHit * .04) * 100)}%</span>`);
+  if (s.immortal > 0 && !p.immortalUsed) chips.push(`<span class="buff-chip gold">UNDYING READY</span>`);
+  if (s.afterimage > 0) chips.push(`<span class="buff-chip pink">AFTERIMAGE</span>`);
+  const buffRow = $('buff-row');
+  if (buffRow) setHTML(buffRow, chips.join(''));
+
+  // Center wave info
+  const modeTag = $('hud-mode-tag');
+  if (modeTag) modeTag.textContent = run.mode === 'endless' ? 'ENDLESS' : 'CAMPAIGN';
+  setText($('hud-wave'), pad2(run.wave));
+  setText($('hud-wave-max'), run.mode === 'endless' ? ' / ∞' : ' /20');
+
+  const timerEl = $('hud-timer');
+  if (timerEl) {
+    let timerTxt = fmtTime(G.waveTime), low = false, ot = false;
+    if (G.clearing) { timerTxt = 'CLEAR'; ot = true; }
+    else if (G.isBossWave) timerTxt = G.boss && G.boss.dead ? 'DOWN' : 'BOSS';
+    else low = G.waveTime <= 5 && G.waveTime > 0;
+    setText(timerEl, timerTxt);
+    addClassIf(timerEl, 'low', low);
+    addClassIf(timerEl, 'overtime', ot);
+  }
+
+  const statusEl = $('hud-wave-status');
+  if (statusEl) {
+    let st = 'PURGE THE SOURCES', warn = false, danger = false;
+    if (G.clearing) { st = 'WAVE CLEAR // SALVAGE'; warn = true; }
+    else if (G.isBossWave) { st = G.boss && !G.boss.dead ? 'ELIMINATE THE APEX' : 'APEX DOWN'; danger = true; }
+    else if (G.waveTime <= 5) { st = 'HURRY // PURGE'; danger = true; }
+    else if (G.waveTime <= 12) { st = 'SOURCES ESCALATING'; warn = true; }
+    setText(statusEl, st);
+    addClassIf(statusEl, 'warn', warn);
+    addClassIf(statusEl, 'danger', danger);
+  }
+
+  // Boss bar
+  const bossBar = $('boss-bar');
+  const showBoss = !!(G.boss && !G.boss.dead && G.isBossWave);
+  if (bossBar) bossBar.classList.toggle('hidden', !showBoss);
+  if (showBoss) {
+    const tpl = BOSS_TEMPLATES[G.boss.template];
+    setText($('boss-name'), tpl.name);
+    setText($('boss-phase'), `PHASE ${roman(G.boss.phase)} // ${tpl.phaseNames[G.boss.phase - 1] || ''}`);
+    setWidth($('boss-fill'), clamp(G.boss.hp / G.boss.maxHp, 0, 1));
+  }
+
+  // Score / DPS
+  setText($('hud-points'), R.fmt(run.points));
+  setText($('hud-kills'), run.kills + ' KILLS');
+  G.fpsT = (G.fpsT || 0);
+  hudDpsT -= 1 / 60;
+  if (hudDpsT <= 0) {
+    hudDpsT = .2;
+    const cutoff = G.time - 3;
+    while (G.dmgWindow.length && G.dmgWindow[0].t < cutoff) G.dmgWindow.shift();
+    let sum = 0;
+    for (const d of G.dmgWindow) sum += d.d;
+    hudDpsVal = sum / 3;
+  }
+  setText($('hud-dps'), 'DPS ' + R.fmt(hudDpsVal));
+
+  // Weapon slots (6)
+  const slots = [];
+  for (let i = 0; i < 6; i++) {
+    const w = run.weapons[i];
+    if (!w) { slots.push('<div class="wslot empty"></div>'); continue; }
+    const def = WEAPONS[w.id];
+    slots.push(`<div class="wslot" style="--wc:${def.color};--tc:${TIER_COLORS[w.tier - 1]}">
+      <div class="w-ico">${icon(def.icon)}</div>
+      <div class="w-info"><span class="w-name">${def.name.toUpperCase()}</span><span class="w-tier"><i></i>TIER ${TIER_NAMES[w.tier - 1]}</span></div>
+    </div>`);
+  }
+  setHTML($('hud-weapons'), slots.join(''));
+
+  // XP
+  setText($('hud-xp-level'), String(run.level));
+  setText($('hud-xp-text'), Math.floor(run.xp) + ' / ' + run.xpNext + ' XP' + (run.pendingLevels > 0 ? ' // LEVEL UP!' : ''));
+  setWidth($('xp-fill'), clamp(run.xp / Math.max(1, run.xpNext), 0, 1));
+}
+
+/* ------------------------------------------------------------
+   Music routing
+   ------------------------------------------------------------ */
+function updateMusic() {
+  let mode = 'menu';
+  if (G.state === 'title' || G.state === 'end') mode = 'menu';
+  else if (G.state === 'playing') {
+    if (p && p.overdrive > 0) mode = 'od';
+    else if (G.boss && !G.boss.dead) mode = 'boss';
+    else mode = 'combat';
+  } else mode = 'calm';
+  audio.updateMusic(mode, G.state === 'playing');
+}
+
+/* ------------------------------------------------------------
+   World rendering extras + full scene
+   ------------------------------------------------------------ */
+function drawShots(ctx, time) {
+  if (!G.shots || !G.shots.length) return;
+  for (const s of G.shots) {
+    if (s.dead) continue;
+    const r = s.big ? 13 : 8;
+    const ang = Math.atan2(s.vy, s.vx);
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.globalCompositeOperation = 'lighter';
+    const tailLen = s.big ? 48 : 34;
+    const lg = ctx.createLinearGradient(-Math.cos(ang) * tailLen, -Math.sin(ang) * tailLen, 0, 0);
+    lg.addColorStop(0, R.hexA(s.color, 0));
+    lg.addColorStop(1, R.hexA(s.color, .6));
+    ctx.strokeStyle = lg; ctx.lineWidth = r * 1.25; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-Math.cos(ang) * tailLen, -Math.sin(ang) * tailLen); ctx.lineTo(0, 0); ctx.stroke();
+    const gr = ctx.createRadialGradient(0, 0, 1, 0, 0, r * 2.5);
+    gr.addColorStop(0, '#ffffff');
+    gr.addColorStop(.3, s.accent || '#ffffff');
+    gr.addColorStop(.62, R.hexA(s.color, .9));
+    gr.addColorStop(1, R.hexA(s.color, 0));
+    ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(0, 0, r * 2.3, 0, R.TAU); ctx.fill();
+    ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(0, 0, r * .58, 0, R.TAU); ctx.fill();
+    ctx.strokeStyle = R.hexA(s.accent || '#fff', .75); ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(0, 0, r * (1.25 + Math.sin(time * 12 + (s.seed || 0)) * .16), 0, R.TAU); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawBullets(ctx, time) {
+  if (!G.bullets || !G.bullets.length) return;
+  for (const b of G.bullets) {
+    if (b.dead) continue;
+    const r = b.r || 8;
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    if (b.type === 'blade') {
+      ctx.rotate(b.rot || 0);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.shadowColor = b.color; ctx.shadowBlur = 16;
+      ctx.fillStyle = R.hexA(b.color, .85);
+      ctx.beginPath(); ctx.arc(0, 0, r * 1.15, -1.05, 1.05); ctx.arc(0, 0, r * .48, 1.05, -1.05, true); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.6; ctx.shadowBlur = 8;
+      ctx.beginPath(); ctx.arc(0, 0, r * 1.12, -.9, .9); ctx.stroke();
+    } else {
+      ctx.globalCompositeOperation = 'lighter';
+      const gr = ctx.createRadialGradient(0, 0, 1, 0, 0, r * 2.6);
+      gr.addColorStop(0, '#ffffff');
+      gr.addColorStop(.32, b.accent || '#ffffff');
+      gr.addColorStop(.68, R.hexA(b.color, .9));
+      gr.addColorStop(1, R.hexA(b.color, 0));
+      ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(0, 0, r * 2.5, 0, R.TAU); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.95)'; ctx.beginPath(); ctx.arc(0, 0, r * .46, 0, R.TAU); ctx.fill();
+      ctx.strokeStyle = R.hexA(b.accent || '#ffffff', .55); ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(0, 0, r * (1.15 + Math.sin(time * 10 + (b.x + b.y) * .04) * .12), 0, R.TAU); ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+function drawSaws(ctx, time) {
+  if (!G.saws || !G.saws.length) return;
+  for (const s of G.saws) {
+    if (s.life <= 0) continue;
+    const baseR = 22 + (s.tier || 1) * 3;
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.spin || 0);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = s.color; ctx.shadowColor = s.color; ctx.shadowBlur = 16;
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(0, 0, baseR, 0, R.TAU); ctx.stroke();
+    ctx.strokeStyle = s.accent || '#ffffff'; ctx.lineWidth = 2.4;
+    for (let i = 0; i < 9; i++) {
+      const a = i / 9 * R.TAU;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * baseR, Math.sin(a) * baseR);
+      ctx.lineTo(Math.cos(a + .24) * (baseR + 9), Math.sin(a + .24) * (baseR + 9));
+      ctx.lineTo(Math.cos(a + .52) * baseR, Math.sin(a + .52) * baseR);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(0, 0, baseR * .42, 0, R.TAU); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawWorld(dt) {
+  const sc = G.sceneCtx, dpr = G.view.dpr, w = G.view.w, h = G.view.h, zoom = G.view.zoom;
+  const time = G.visualTime;
+  clampCam();
+  const scale = dpr * zoom;
+  sc.setTransform(1, 0, 0, 1, 0, 0);
+  sc.fillStyle = '#05060e';
+  sc.fillRect(0, 0, w * dpr, h * dpr);
+  sc.setTransform(scale, 0, 0, scale, dpr * (w / 2 - G.cam.x * zoom), dpr * (h / 2 - G.cam.y * zoom));
+
+  if (R.bgCanvas) sc.drawImage(R.bgCanvas, 0, 0);
+  R.drawWalls(sc, time);
+  R.drawGroundFX(sc, time);
+  const sandOn = !!(p && p.isSand);
+  R.drawEmbers(sc, dt, time, sandOn);
+
+  R.drawParticles(sc, 'back', time);
+  drawSaws(sc, time);
+  R.drawShards(sc, time);
+  R.drawBloodOrbs(sc, time);
+
+  for (const e of G.enemies) if (!e.dead) R.drawEnemy(sc, e, time);
+  if (G.boss && !G.boss.dead) R.drawBoss(sc, G.boss, time);
+
+  if (p) {
+    if (G.trail && G.trail.length) R.drawSandTrail(sc, G.trail, run.classId);
+    R.drawPlayerEntity(sc, p, time);
+  }
+
+  R.drawBeams(sc, time);
+  drawShots(sc, time);
+  drawBullets(sc, time);
+  R.drawParticles(sc, 'front', time);
+  R.drawTexts(sc);
+
+  R.drawRain(dt, false, sandOn);
+  R.present(time);
+}
+
+function checkPendingLevelUp() {
+  if (G.state === 'playing' && run && p && run.pendingLevels > 0) {
+    openLevelUp();
+  }
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!lastFrame) lastFrame = now;
+  let rawDt = (now - lastFrame) / 1000;
+  lastFrame = now;
+  if (!isFinite(rawDt) || rawDt < 0) rawDt = 0;
+  rawDt = Math.min(rawDt, .05);
+  G.frames++;
+  G.visualTime += rawDt;
+  G.fpsT += rawDt;
+  if (G.fpsT >= .5) { G.fps = Math.round(G.frames / Math.max(.001, G.fpsT)); }
+
+  if (G.state === 'title') {
+    R.renderTitle(rawDt);
+    audio.updateMusic('menu', false);
+    return;
+  }
+
+  if (!run || !p) {
+    R.renderTitle(rawDt);
+    audio.updateMusic('menu', false);
+    return;
+  }
+
+  if (G.state === 'playing') {
+    updateCamera(rawDt);
+    let hitFreeze = false;
+    if (G.fx.hitstop > 0) {
+      G.fx.hitstop = Math.max(0, G.fx.hitstop - rawDt);
+      hitFreeze = true;
+    }
+
+    if (!hitFreeze && G.state === 'playing') {
+      G.time += rawDt;
+      updatePlayer(rawDt, 1);
+      p.heatOverheat = p.overheated > 0;
+      const slowMul = G.fx.slowmo > 0 ? .45 : 1;
+      const worldScale = (p.isSand ? .3 : 1) * slowMul;
+      const wdt = rawDt * worldScale;
+
+      if (G.state === 'playing') updateWeapons(rawDt);
+      if (G.state === 'playing') updateShots(rawDt, wdt);
+      if (G.state === 'playing') updateEnemies(wdt);
+      if (G.state === 'playing' && G.boss) updateBoss(wdt);
+      if (G.state === 'playing') updateBullets(wdt);
+      if (G.state === 'playing') updateHazards(wdt);
+      if (G.state === 'playing') updateShards(rawDt);
+      if (G.state === 'playing') updateBloodOrbs(rawDt);
+      if (G.state === 'playing') updateTimers(wdt);
+      if (G.state === 'playing') updateWave(rawDt);
+      if (G.state === 'playing') checkPendingLevelUp();
+      if (G.state === 'playing' && p && p.hp <= 0) gameOver(G._lastSource || null);
+      updateVisualFX(rawDt);
+    }
+
+    updateFx(rawDt);
+  }
+
+  updateHUD();
+  updateMusic();
+  drawWorld(rawDt);
+}
+
+// Boot after all declarations are available.
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
+  else boot();
 }

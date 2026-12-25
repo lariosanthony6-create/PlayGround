@@ -145,7 +145,8 @@ R.drawParticles = function (ctx, layer, time) {
       case 'slash': {
         ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.angle);
         ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = Math.min(1, a * 1.5);
-        const R0 = p.r, w = (p.width || 18) * (0.55 + a * .55), arc = p.arc || 1.6, a0 = -(arc / 2) + (1 - a) * (p.sweep || .3) * (p.dir || 1), a1 = arc / 2 + (1 - a) * (p.sweep || .3) * (p.dir || 1);
+        const R0 = p.r, w = (p.width || 18) * (0.55 + a * .55), arc = p.arc || 1.6;
+        let a0 = -(arc / 2) + (1 - a) * (p.sweep || .3) * (p.dir || 1), a1 = arc / 2 + (1 - a) * (p.sweep || .3) * (p.dir || 1);
         if (p.dir < 0) { const t = a0; a0 = -a1; a1 = -t; }
         ctx.shadowColor = p.color; ctx.shadowBlur = 16;
         const gr = ctx.createLinearGradient(R0 * .7, 0, R0, 0);
