@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#090a14">
+  <meta name="description" content="NEON RONIN // FRACTURE PROTOCOL — a high-juice anime crossover arena roguelite wave survival game.">
+  <title>NEON RONIN // FRACTURE PROTOCOL</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="game-canvas" aria-label="Neon Ronin arena"></canvas>
+  <div class="screen-fx" aria-hidden="true"></div>
+
+  <!-- ================= HUD ================= -->
+  <div id="hud" class="hidden" aria-live="off">
+    <div class="hud-left">
+      <div class="hud-id">
+        <span class="hud-class" id="hud-class">EDGERUNNER</span>
+        <span class="hud-lvl" id="hud-level">LV 1</span>
+        <span class="hud-overdrive hidden" id="hud-overdrive-tag">OVERDRIVE</span>
+      </div>
+      <div class="stat-row hp">
+        <span class="stat-label">HP</span>
+        <div class="track"><div class="fill" id="hp-fill"></div><div class="fill ghost" id="hp-ghost"></div><span class="track-text" id="hp-text">100 / 100</span></div>
+      </div>
+      <div class="stat-row sando">
+        <span class="stat-label">SAND</span>
+        <div class="track"><div class="fill" id="sando-fill"></div><span class="track-text" id="sando-text">100% <em>SPACE</em></span></div>
+      </div>
+      <div class="stat-row heat" id="heat-row">
+        <span class="stat-label">HEAT</span>
+        <div class="track"><div class="fill" id="heat-fill"></div><i class="heat-mark" style="left:70%"></i><span class="track-text" id="heat-text">0%</span></div>
+      </div>
+      <div class="stat-row hype" id="hype-row">
+        <span class="stat-label">HYPE</span>
+        <div class="track"><div class="fill" id="hype-fill"></div><span class="track-text" id="hype-text">0% <em>E</em></span></div>
+      </div>
+      <div id="buff-row" class="buff-row"></div>
+    </div>
+
+    <div class="hud-center">
+      <div class="wave-line"><span id="hud-mode-tag">CAMPAIGN</span><span class="sep">//</span><span>WAVE <b id="hud-wave">01</b><small id="hud-wave-max">/20</small></span></div>
+      <div id="hud-timer">00:25</div>
+      <div id="hud-wave-status">PURGE THE SOURCES</div>
+      <div id="boss-bar" class="boss-bar hidden">
+        <div class="boss-top"><span id="boss-name">APEX CYBER-ENFORCER</span><span id="boss-phase">PHASE I</span></div>
+        <div class="boss-track"><div id="boss-fill"></div><i style="left:33.33%"></i><i style="left:66.66%"></i></div>
+      </div>
+    </div>
+
+    <div class="hud-right">
+      <div class="hud-actions">
+        <button id="aim-btn" class="hud-chip" title="Toggle auto-aim / mouse aim (T)">AUTO AIM</button>
+        <button id="mute-btn" class="hud-chip" title="Toggle sound (M)">SOUND ON</button>
+      </div>
+      <div class="points-box">
+        <div class="pts-main"><span class="pts-label">POINTS</span><b class="pts-value" id="hud-points">0</b></div>
+        <div class="pts-sub"><span id="hud-kills">0 KILLS</span><span id="hud-dps">DPS 0</span></div>
+      </div>
+      <div class="weapon-slots" id="hud-weapons"></div>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="xp-meta"><span>LEVEL <b id="hud-xp-level">1</b></span><span id="hud-xp-text">0 / 30 XP</span><span class="xp-tip">XP SHARDS AUTO-COLLECT AT WAVE END</span></div>
+      <div class="xp-track"><div id="xp-fill"></div><div class="xp-shine"></div></div>
+    </div>
+  </div>
+
+  <div id="announce" class="announce" aria-live="polite"></div>
+  <div id="toast-stack" class="toast-stack"></div>
+
+  <!-- ================= TOUCH CONTROLS ================= -->
+  <div id="touch-ui" class="touch-ui">
+    <div id="touch-stick" class="touch-stick"><div id="touch-knob" class="touch-knob"></div></div>
+    <div class="touch-buttons">
+      <button class="touch-btn dash" data-touch="dash">DASH</button>
+      <button class="touch-btn sando" data-touch="sando">SAND</button>
+      <button class="touch-btn over" data-touch="overdrive">OVER</button>
+    </div>
+  </div>
+
+  <!-- ================= OVERLAYS ================= -->
+  <div id="overlay">
+
+    <!-- TITLE -->
+    <section id="title-screen" class="screen active" aria-label="Title screen">
+      <div class="title-wrap">
+        <header class="title-head">
+          <div class="brand">
+            <div class="brand-kicker"><i></i> ANIME CROSSOVER // ARENA ROGUELITE <i></i></div>
+            <h1 class="logo" aria-label="Neon Ronin"><span class="logo-neon" data-text="NEON">NEON</span><span class="logo-ronin" data-text="RONIN">RONIN</span></h1>
+            <div class="logo-sub"><span>フ</span> FRACTURE PROTOCOL <span>ラ</span></div>
+          </div>
+          <div class="title-side">
+            <div class="record-chip"><span>BEST RUN</span><b id="title-best">—</b></div>
+            <div class="title-side-btns">
+              <button id="title-aim-btn" class="hud-chip">AUTO AIM</button>
+              <button id="title-mute-btn" class="hud-chip">SOUND ON</button>
+            </div>
+            <div class="title-source-strip">CYBERPUNK <b>×</b> ONE-PUNCH <b>×</b> DRAGON BALL <b>×</b> CHAINSAW</div>
+          </div>
+        </header>
+
+        <div class="title-select-head">
+          <div><span class="step-num">01</span> CHOOSE YOUR <b>ARCHETYPE</b></div>
+          <div class="select-note">Every class can wield every weapon. Pick a starting edge.</div>
+        </div>
+        <div id="class-grid" class="class-grid" role="listbox" aria-label="Playable classes"></div>
+
+        <footer class="title-foot">
+          <div class="mode-box">
+            <span class="mode-label">RUN MODE</span>
+            <div class="seg" id="mode-seg">
+              <button class="seg-btn active" data-mode="campaign">20-WAVE CAMPAIGN</button>
+              <button class="seg-btn" data-mode="endless">ENDLESS SURVIVAL</button>
+            </div>
+            <span class="mode-desc" id="mode-desc">Defeat 4 multi-phase bosses and break the Fracture at Wave 20, or keep going forever.</span>
+          </div>
+          <button id="start-btn" class="btn-primary start-btn"><span class="start-label">START RUN</span><span class="start-sub">DEPLOY TO THE ROOFTOP →</span></button>
+        </footer>
+
+        <div class="title-keys">
+          <span><kbd>WASD</kbd>/<kbd>↑↓←→</kbd> MOVE</span>
+          <span><kbd>SPACE</kbd>/<kbd>RMB</kbd> SANDEVISTAN</span>
+          <span><kbd>SHIFT</kbd> INSTANT TRANSMISSION</span>
+          <span><kbd>E</kbd> OVERDRIVE</span>
+          <span><kbd>P</kbd> PAUSE</span>
+          <span><kbd>T</kbd> AIM MODE</span>
+          <span><kbd>M</kbd> MUTE</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- LEVEL UP -->
+    <section id="levelup-modal" class="modal hidden" aria-label="Level up">
+      <div class="modal-inner levelup-inner">
+        <div class="eyebrow"><span>LEVEL UP</span> // ASCENSION PROTOCOL</div>
+        <h2 class="modal-title">CHOOSE YOUR <em>POWER</em></h2>
+        <div class="modal-sub"><span id="levelup-sub">LEVEL 2</span><span id="levelup-queue"></span></div>
+        <div id="levelup-cards" class="card-grid"></div>
+        <div class="modal-foot">Press <kbd>1</kbd> <kbd>2</kbd> or <kbd>3</kbd> to choose. Time is frozen while you decide.</div>
+      </div>
+    </section>
+
+    <!-- SHOP -->
+    <section id="shop-modal" class="modal hidden" aria-label="Black market shop">
+      <div class="modal-inner shop-inner">
+        <div class="shop-head">
+          <div>
+            <div class="eyebrow"><span>BLACK MARKET</span> // SAFE HOUSE</div>
+            <h2 class="modal-title">ARMORY &amp; <em>DEVIL DEALS</em></h2>
+          </div>
+          <div class="shop-head-right">
+            <div class="shop-points"><span>POINTS</span><b id="shop-points">0</b></div>
+            <button id="shop-close-btn" class="btn-primary small"><span class="start-label">DEPLOY →</span><span class="start-sub" id="shop-next-wave">WAVE 2</span></button>
+          </div>
+        </div>
+        <div class="shop-hint" id="shop-hint"></div>
+        <div class="shop-grid">
+          <div class="shop-col weapons">
+            <h3><span class="col-ico">FORGE</span> WEAPON FORGE <small>two identical + same tier = AUTO-MERGE ↑</small></h3>
+            <div id="shop-weapons" class="shop-list"></div>
+          </div>
+          <div class="shop-col training">
+            <h3><span class="col-ico">TRAIN</span> TRAINING <small>permanent for this run</small></h3>
+            <div id="shop-training" class="shop-list"></div>
+          </div>
+          <div class="shop-col contracts">
+            <h3><span class="col-ico">PACT</span> DEVIL CONTRACTS <small>power at a price</small></h3>
+            <div id="shop-contracts" class="shop-list"></div>
+          </div>
+        </div>
+        <div class="shop-foot">
+          <div class="shop-owned" id="shop-owned"></div>
+          <button id="shop-reroll-btn" class="btn-secondary">REROLL STOCK <span class="cost" id="shop-reroll-cost">25</span></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAUSE -->
+    <section id="pause-modal" class="modal hidden" aria-label="Paused">
+      <div class="modal-inner pause-inner">
+        <div class="eyebrow"><span>SYSTEM HALT</span> // PAUSED</div>
+        <h2 class="modal-title">TIME <em>FROZEN</em></h2>
+        <div class="pause-controls-grid">
+          <div><kbd>WASD</kbd> / <kbd>ARROWS</kbd><span>Move</span></div>
+          <div><kbd>SPACE</kbd> / <kbd>RMB</kbd><span>Sandevistan (toggle time-slow)</span></div>
+          <div><kbd>SHIFT</kbd><span>Instant Transmission dash (i-frames)</span></div>
+          <div><kbd>E</kbd><span>Overdrive at 100% Hype</span></div>
+          <div><kbd>T</kbd><span>Toggle auto-aim / manual mouse aim</span></div>
+          <div><kbd>M</kbd><span>Mute / unmute sound</span></div>
+        </div>
+        <div class="pause-toggles">
+          <button id="pause-aim-btn" class="btn-secondary">AIM: AUTO</button>
+          <button id="pause-mute-btn" class="btn-secondary">SOUND: ON</button>
+        </div>
+        <div class="pause-actions">
+          <button id="pause-resume-btn" class="btn-primary">RESUME RUN</button>
+          <button id="pause-restart-btn" class="btn-secondary">RESTART RUN</button>
+          <button id="pause-quit-btn" class="btn-secondary danger">ABANDON TO TITLE</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- END SCREEN -->
+    <section id="end-screen" class="modal hidden" aria-label="Run complete">
+      <div class="modal-inner end-inner">
+        <div class="eyebrow" id="end-kicker"><span>RUN TERMINATED</span></div>
+        <h2 class="end-title" id="end-title">DEVOURED BY THE <em>FRACTURE</em></h2>
+        <p class="end-quote" id="end-quote"></p>
+        <div class="end-stats" id="end-stats"></div>
+        <div class="end-actions">
+          <button id="end-continue-btn" class="btn-primary hidden">ENTER ENDLESS MODE →</button>
+          <button id="end-restart-btn" class="btn-primary">RUN IT BACK</button>
+          <button id="end-title-btn" class="btn-secondary">CHANGE CLASS</button>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<script src="js/data.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/render-core.js"></script>
+<script src="js/render-player.js"></script>
+<script src="js/render-fx.js"></script>
+<script src="js/render-enemies.js"></script>
+<script src="js/game.js"></script>
+</body>
+</html>
